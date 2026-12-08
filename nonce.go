@@ -13,7 +13,9 @@ import (
 //	<script nonce="{{.Nonce}}" src="/app.js"></script>
 //
 // Pages using nonces mustn't be cached, since a nonce only protects a page if
-// an attacker can't predict it.
+// an attacker can't predict it. So the middleware sends Cache-Control: no-store.
+// A handler that sets its own Cache-Control replaces it, so only do that for a
+// response with no nonce in it.
 type NonceMiddleware struct {
 	Policy *Policy
 
@@ -41,6 +43,7 @@ func (m NonceMiddleware) Wrap(next http.Handler) http.Handler {
 		rand.Read(random[:])
 		nonce := base64.StdEncoding.EncodeToString(random[:])
 		w.Header().Set(header, policy.WithNonce(nonce))
+		w.Header().Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), nonceKey{}, nonce)))
 	})
 }

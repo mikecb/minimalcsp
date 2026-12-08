@@ -420,10 +420,52 @@ func TestStartFails(t *testing.T) {
 		"Collect": func(ctx context.Context) error { _, err := c.Collect(ctx, "http://x.test/"); return err },
 		"Verify":  func(ctx context.Context) error { _, err := c.Verify(ctx, "", "http://x.test/"); return err },
 		"Crawl":   func(ctx context.Context) error { _, err := c.Crawl(ctx, "http://x.test/", 1); return err },
+		"Headers": func(ctx context.Context) error { _, err := c.Headers(ctx, "http://x.test/"); return err },
 	} {
 		if err := call(t.Context()); err == nil || !strings.Contains(err.Error(), "starting Chrome") {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func TestHeaders(t *testing.T) {
+	s := site{}
+	port := serve(t, s)
+	s["site.test/a"] = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "img-src 'self'")
+		w.Header().Add("X-Test", "one")
+		w.Header().Add("X-Test", "two")
+		w.Header().Set("X-Agent", r.UserAgent())
+		html(``)(w, r)
+	}
+	s["site.test/b"] = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy-Report-Only", "default-src 'none'")
+		html(``)(w, r)
+	}
+	c := collector()
+	headers, err := c.Headers(t.Context(), "http://site.test:"+port+"/a", "http://site.test:"+port+"/b")
+	requireChrome(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(headers) != 2 {
+		t.Fatalf("got %d headers, want 2", len(headers))
+	}
+	if got := headers[0].Get("Content-Security-Policy"); got != "img-src 'self'" {
+		t.Errorf("a: policy = %q", got)
+	}
+	if got := headers[0].Values("X-Test"); !slices.Equal(got, []string{"one", "two"}) {
+		t.Errorf("a: X-Test = %q", got)
+	}
+	if got := headers[0].Get("X-Agent"); !strings.Contains(got, "Chrome") {
+		t.Errorf("a: the request came from %q, not Chrome", got)
+	}
+	if got := headers[1].Get("Content-Security-Policy-Report-Only"); got != "default-src 'none'" {
+		t.Errorf("b: policy = %q", got)
+	}
+
+	if _, err := c.Headers(t.Context(), "http://site.test:"+port+"/missing"); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Errorf("err = %v, want a 404", err)
 	}
 }
 

@@ -14,6 +14,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -260,6 +262,30 @@ func (c Collector) Crawl(ctx context.Context, startURL string, maxPages int) ([]
 	return pages, nil
 }
 
+// Headers loads each page and returns the headers of its response, in the same
+// order, as Chrome got them. A site can answer other clients differently, such
+// as a CDN that turns away anything that isn't a browser, so these are the
+// headers the page really loads with.
+func (c Collector) Headers(ctx context.Context, pageURLs ...string) ([]http.Header, error) {
+	browser, stop, err := c.start(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+	var headers []http.Header
+	for _, pageURL := range pageURLs {
+		_, r, closeTab, err := c.open(browser, pageURL, "", nil)
+		if err != nil {
+			return nil, err
+		}
+		r.mu.Lock()
+		headers = append(headers, r.result.header)
+		r.mu.Unlock()
+		closeTab()
+	}
+	return headers, nil
+}
+
 // withSamples adds 'report-sample' to what governs scripts and styles, so that
 // violations show which code they're about. It doesn't change what's allowed.
 func withSamples(policy string) string {
@@ -502,6 +528,7 @@ type loadResult struct {
 	busy       bool
 
 	source      []byte            // The page as it was served.
+	header      http.Header       // The page's response headers.
 	contentType string            // The page's Content-Type.
 	scripts     map[string]string // Each script's hash expression, by URL.
 }
@@ -637,6 +664,7 @@ func (r *recorder) intercept(e *fetch.EventRequestPaused) {
 	r.mu.Lock()
 	r.status = e.ResponseStatusCode
 	r.result.source = body.Body
+	r.result.header = toHeader(e.ResponseHeaders)
 	r.result.contentType = headerValue(e.ResponseHeaders, "content-type")
 	r.mu.Unlock()
 
@@ -686,6 +714,18 @@ func pageNonce(headers []*fetch.HeaderEntry) string {
 	return ""
 }
 
+// toHeader converts headers from DevTools, which can join repeated headers with
+// newlines.
+func toHeader(headers []*fetch.HeaderEntry) http.Header {
+	converted := http.Header{}
+	for _, h := range headers {
+		for value := range strings.SplitSeq(h.Value, "\n") {
+			converted.Add(h.Name, value)
+		}
+	}
+	return converted
+}
+
 func headerValue(headers []*fetch.HeaderEntry, name string) string {
 	for _, h := range headers {
 		if strings.EqualFold(h.Name, name) {
@@ -695,12 +735,20 @@ func headerValue(headers []*fetch.HeaderEntry, name string) string {
 	return ""
 }
 
-// replaceHeaders swaps the page's own policies for policy, in report-only mode.
+// replacedHeaders are the headers replaceHeaders leaves out. The body comes
+// from DevTools decoded and may have been rewritten, so its encoding and length
+// no longer apply.
+var replacedHeaders = []string{"content-security-policy", "content-security-policy-report-only", "content-encoding", "content-length"}
+
+// replaceHeaders swaps the page's own policies for policy, in report-only mode,
+// or for none if policy is empty.
 func replaceHeaders(headers []*fetch.HeaderEntry, policy string) []*fetch.HeaderEntry {
-	kept := []*fetch.HeaderEntry{{Name: "Content-Security-Policy-Report-Only", Value: policy}}
+	var kept []*fetch.HeaderEntry
+	if policy != "" {
+		kept = append(kept, &fetch.HeaderEntry{Name: "Content-Security-Policy-Report-Only", Value: policy})
+	}
 	for _, h := range headers {
-		name := strings.ToLower(h.Name)
-		if name != "content-security-policy" && name != "content-security-policy-report-only" {
+		if !slices.Contains(replacedHeaders, strings.ToLower(h.Name)) {
 			kept = append(kept, h)
 		}
 	}
@@ -709,12 +757,61 @@ func replaceHeaders(headers []*fetch.HeaderEntry, policy string) []*fetch.Header
 
 // load opens pageURL in a new tab under policy and records what happens.
 func (c Collector) load(browser context.Context, pageURL, policy string, rewrite rewriter) (*loadResult, error) {
+	ctx, r, closeTab, err := c.open(browser, pageURL, policy, rewrite)
+	if err != nil {
+		return nil, err
+	}
+	defer closeTab()
+	if err := chromedp.Do(ctx, c.Actions...); err != nil {
+		return nil, fmt.Errorf("running actions on %s: %w", pageURL, err)
+	}
+	busy := waitUntilIdle(ctx, r, cmp.Or(c.Settle, 500*time.Millisecond), cmp.Or(c.MaxWait, 5*time.Second))
+
+	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf(`document.dispatchEvent(new Event(%q))`, flushEvent))); err != nil {
+		return nil, err
+	}
+	final, err := chromedp.Run(ctx, chromedp.Evaluate[string](`location.href`))
+	if err != nil {
+		return nil, err
+	}
+	html, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.documentElement.outerHTML`))
+	if err != nil {
+		return nil, err
+	}
+
+	// A response can still be on its way through intercept, which would add
+	// to the recorder after this returns, so the result gets its own copies.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	result := r.result
+	result.violations = slices.Clone(result.violations)
+	result.hidden = slices.Clone(result.hidden)
+	result.blocked = slices.Clone(result.blocked)
+	result.scripts = maps.Clone(result.scripts)
+	result.url, result.html, result.busy = final, html, busy
+	return &result, nil
+}
+
+// open navigates a new tab to pageURL under policy, and returns the tab, what
+// it has recorded so far, and a way to close it.
+func (c Collector) open(browser context.Context, pageURL, policy string, rewrite rewriter) (context.Context, *recorder, context.CancelFunc, error) {
 	timeout := cmp.Or(c.Timeout, 30*time.Second)
 	limited, cancel := context.WithTimeout(browser, timeout)
-	defer cancel()
 	ctx, closeTab := chromedp.NewContext(limited)
-	defer closeTab()
+	done := func() {
+		closeTab()
+		cancel()
+	}
+	r, err := c.navigate(ctx, pageURL, policy, rewrite)
+	if err != nil {
+		done()
+		return nil, nil, nil, err
+	}
+	return ctx, r, done, nil
+}
 
+// navigate sets up a recorder in the tab ctx and loads pageURL in it.
+func (c Collector) navigate(ctx context.Context, pageURL, policy string, rewrite rewriter) (*recorder, error) {
 	if err := chromedp.Do(ctx); err != nil {
 		return nil, err
 	}
@@ -747,28 +844,7 @@ func (c Collector) load(browser context.Context, pageURL, policy string, rewrite
 	if status >= 400 {
 		return nil, fmt.Errorf("loading %s: status %d", pageURL, status)
 	}
-	if err := chromedp.Do(ctx, c.Actions...); err != nil {
-		return nil, fmt.Errorf("running actions on %s: %w", pageURL, err)
-	}
-	busy := waitUntilIdle(ctx, r, cmp.Or(c.Settle, 500*time.Millisecond), cmp.Or(c.MaxWait, 5*time.Second))
-
-	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf(`document.dispatchEvent(new Event(%q))`, flushEvent))); err != nil {
-		return nil, err
-	}
-	final, err := chromedp.Run(ctx, chromedp.Evaluate[string](`location.href`))
-	if err != nil {
-		return nil, err
-	}
-	html, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.documentElement.outerHTML`))
-	if err != nil {
-		return nil, err
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	result := r.result
-	result.url, result.html, result.busy = final, html, busy
-	return &result, nil
+	return r, nil
 }
 
 // prepare sets up a tab to record a page before it navigates.

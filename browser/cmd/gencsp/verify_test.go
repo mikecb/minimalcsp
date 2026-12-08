@@ -79,6 +79,22 @@ func TestVerifyThePolicyAPageSends(t *testing.T) {
 	}
 }
 
+// Some CDNs turn away clients that aren't browsers, or send them other headers,
+// so the policy must come from the response Chrome gets.
+func TestVerifyReadsThePolicyChromeGets(t *testing.T) {
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.UserAgent(), "Chrome") {
+			http.Error(w, "browsers only", http.StatusForbidden)
+			return
+		}
+		sending("Content-Security-Policy", "default-src 'none'")(w, r)
+	}
+	code, _, stderr := gencsp(t, handler, "verify")
+	if code != 1 || !strings.Contains(stderr, "violation: ") || !strings.Contains(stderr, "/a.png") {
+		t.Errorf("exit %d, stderr = %q", code, stderr)
+	}
+}
+
 func TestVerifyPrefersTheEnforcedPolicy(t *testing.T) {
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'")

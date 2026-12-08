@@ -100,7 +100,7 @@ The library's module has a smaller CLI, `github.com/mikecb/minimalcsp/cmd/gencsp
 gencsp verify https://example.com
 ```
 
-With no policy given, this checks the one each page sends in its headers, using the report-only policy if the page doesn't enforce one. To try a policy before you deploy it, pass it in:
+With no policy given, this checks the one each page sends in its headers, as Chrome receives them, using the report-only policy if the page doesn't enforce one. To try a policy before you deploy it, pass it in:
 
 ```bash
 gencsp verify -policy-file policy.txt -pages 20 https://example.com
@@ -174,7 +174,7 @@ Each response gets a new nonce. Templates add it with `minimalcsp.Nonce(r.Contex
 <script nonce="{{.Nonce}}" src="/app.js"></script>
 ```
 
-Put nonces in your templates, not in a filter that rewrites responses. A filter would give a nonce to every script in the page, including one an attacker managed to inject, which defeats the policy. Don't cache pages that use nonces.
+Put nonces in your templates, not in a filter that rewrites responses. A filter would give a nonce to every script in the page, including one an attacker managed to inject, which defeats the policy. Don't cache pages that use nonces: `NonceMiddleware` sends `Cache-Control: no-store`, so leave it unless a response has no nonce in it.
 
 For other servers, `-scripts nonce` prints the policy with `{nonce}` where each response's nonce goes.
 
