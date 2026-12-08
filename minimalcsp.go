@@ -215,7 +215,7 @@ func (p *Policy) Apply(document []byte, pageURL *url.URL) []byte {
 // policy. Nonces belong in the templates, where only real scripts have them.
 func EditScriptTags(document []byte, pageURL *url.URL, attrs func(src *url.URL) []html.Attribute) []byte {
 	var out bytes.Buffer
-	base := pageURL
+	base := documentBase(document, pageURL)
 	z := html.NewTokenizer(bytes.NewReader(document))
 	for {
 		kind := z.Next()
@@ -230,13 +230,6 @@ func EditScriptTags(document []byte, pageURL *url.URL, attrs func(src *url.URL) 
 			continue
 		}
 		tag := z.Token()
-		if tag.Data == "base" {
-			if href, ok := tokenAttr(tag, "href"); ok {
-				if u, err := base.Parse(cleanURL(href)); err == nil {
-					base = u
-				}
-			}
-		}
 		if tag.Data != "script" {
 			out.Write(raw)
 			continue
@@ -256,6 +249,29 @@ func EditScriptTags(document []byte, pageURL *url.URL, attrs func(src *url.URL) 
 			}
 		}
 		out.Write(raw[end:])
+	}
+}
+
+// documentBase returns what the document's URLs resolve against: the first
+// <base href> that Parse would use, for the whole document, so that scripts
+// get the same URLs here as they have in the policy.
+func documentBase(document []byte, pageURL *url.URL) *url.URL {
+	z := html.NewTokenizer(bytes.NewReader(document))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return pageURL
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tag := z.Token()
+			if tag.Data != "base" {
+				continue
+			}
+			href, _ := tokenAttr(tag, "href")
+			p := &parser{page: &Page{}, base: pageURL}
+			if u := p.resolve(href); u != nil && u.Scheme != "data" {
+				return u
+			}
+		}
 	}
 }
 

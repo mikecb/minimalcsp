@@ -395,6 +395,11 @@ func (t *Tally) repeating(visit func(key tallyKey, e *tallyEntry)) {
 func (t *Tally) Page() *Page {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.page()
+}
+
+// page is Page for a caller that holds t.mu.
+func (t *Tally) page() *Page {
 	page := &Page{URL: t.Site}
 	t.repeating(func(key tallyKey, e *tallyEntry) {
 		clients := len(e.clients)
@@ -451,10 +456,12 @@ type Suggestions struct {
 // Suggest compares what repeated in the reports with policy, and returns what
 // the policy doesn't already allow.
 func (t *Tally) Suggest(policy *Policy) *Suggestions {
-	page := t.Page()
-	suggestions := &Suggestions{Blockers: page.Blockers, Warnings: page.Warnings}
+	// One lock for both, so that Additions come from the same reports as
+	// Blockers and Warnings.
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	page := t.page()
+	suggestions := &Suggestions{Blockers: page.Blockers, Warnings: page.Warnings}
 	t.repeating(func(key tallyKey, e *tallyEntry) {
 		if e.url == nil || slices.Contains(codeDirectives, key.directive) || policy.allows(key.directive, key.target) {
 			return
@@ -464,8 +471,9 @@ func (t *Tally) Suggest(policy *Policy) *Suggestions {
 			Source:    key.target,
 			Reports:   e.reports,
 			Clients:   len(e.clients),
-			Pages:     e.pages,
-			Blocked:   e.urls,
+			// Copies, so that a caller changing them can't change the tally.
+			Pages:   slices.Clone(e.pages),
+			Blocked: slices.Clone(e.urls),
 		})
 	})
 	return suggestions

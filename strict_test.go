@@ -280,6 +280,9 @@ func TestApply(t *testing.T) {
 		{"cross-origin", `<script src="https://cdn.test/b.js"></script>`, `<script src="https://cdn.test/b.js"` + ia + ` crossorigin="anonymous"></script>`},
 		{"keeps existing attributes", `<script src="a.js" integrity="sha256-other"></script>`, `<script src="a.js" integrity="sha256-other"></script>`},
 		{"base tag", `<base href="/"><script src="dir/a.js"></script>`, `<base href="/"><script src="dir/a.js"` + ia + `></script>`},
+		{"only the first base tag", `<base href="/"><base href="https://cdn.test/"><script src="dir/a.js"></script>`, `<base href="/"><base href="https://cdn.test/"><script src="dir/a.js"` + ia + `></script>`},
+		{"base tag after the script", `<script src="b.js"></script><base href="https://cdn.test/">`, `<script src="b.js"` + ia + ` crossorigin="anonymous"></script><base href="https://cdn.test/">`},
+		{"data base tag is skipped", `<base href="data:,x"><base href="https://cdn.test/"><script src="b.js"></script>`, `<base href="data:,x"><base href="https://cdn.test/"><script src="b.js"` + ia + ` crossorigin="anonymous"></script>`},
 		{"entity in an attribute", `<script src="a.js" data-x="1&amp;2&lt;3"></script>`, `<script src="a.js" data-x="1&amp;2&lt;3"` + ia + `></script>`},
 		{"upper case entity tag", `<SCRIPT SRC="a.js" DATA-X="&amp;"></SCRIPT>`, `<SCRIPT SRC="a.js" DATA-X="&amp;"` + ia + `></SCRIPT>`},
 		{"other scripts", `<script src="c.js"></script><script>x()</script>`, `<script src="c.js"></script><script>x()</script>`},
@@ -339,6 +342,9 @@ func TestNonceMiddleware(t *testing.T) {
 		if got := w.Header().Get("Content-Security-Policy-Report-Only"); got != "" {
 			t.Errorf("report-only header = %q", got)
 		}
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("Cache-Control = %q, want no-store", got)
+		}
 	}
 	if seen[0] == seen[1] {
 		t.Errorf("nonce repeated: %q", seen[0])
@@ -352,6 +358,20 @@ func TestNonceMiddlewareReportOnly(t *testing.T) {
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 	if w.Header().Get("Content-Security-Policy-Report-Only") == "" || w.Header().Get("Content-Security-Policy") != "" {
 		t.Errorf("headers = %v", w.Header())
+	}
+}
+
+// A handler knows best whether its response can be cached, such as one with no
+// nonce in it.
+func TestNonceMiddlewareLetsTheHandlerSetCaching(t *testing.T) {
+	policy := policyStrict(t, `<script>x()</script>`, minimalcsp.ByNonce)
+	handler := minimalcsp.NonceMiddleware{Policy: policy}.Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+	}))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if got := w.Header().Get("Cache-Control"); got != "public, max-age=60" {
+		t.Errorf("Cache-Control = %q", got)
 	}
 }
 

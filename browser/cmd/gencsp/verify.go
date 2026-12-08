@@ -69,17 +69,22 @@ func verify(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// Chrome fetches the headers, since a site can send other clients other ones.
+	var headers []http.Header
+	if *given == "" && *file == "" {
+		var err error
+		if headers, err = collector.Headers(ctx, urls...); err != nil {
+			return fail(stderr, "gencsp:", err)
+		}
+	}
+
 	// Pages that share a policy are checked together, with one browser.
 	var policies []string
 	pagesUnder := map[string][]string{}
-	for _, pageURL := range urls {
+	for i, pageURL := range urls {
 		list := []string{strings.TrimSpace(policy)}
-		if *given == "" && *file == "" {
-			var err error
-			if list, err = sentPolicies(ctx, pageURL); err != nil {
-				fmt.Fprintln(stderr, "gencsp:", err)
-				return 1
-			}
+		if headers != nil {
+			list = sentPolicies(headers[i])
 			if len(list) == 0 {
 				fmt.Fprintf(stderr, "warning: %s sends no policy in a header, so it wasn't checked. For a <meta> policy, use -policy\n", pageURL)
 			}
@@ -130,24 +135,15 @@ func plural(n int, one, many string) string {
 // nonceSource matches a nonce, which only suits the response it came from.
 var nonceSource = regexp.MustCompile(`'nonce-[^']*'`)
 
-// sentPolicies returns the policies pageURL sends in its headers, or its
+// sentPolicies returns the policies a page sends in its headers, or its
 // report-only ones if it enforces none. A header can hold several, separated by
 // commas, and a browser applies each of them separately. Nonces become
 // minimalcsp.NoncePlaceholder, so that each is checked with the nonce of the
 // response it's loaded with.
-func sentPolicies(ctx context.Context, pageURL string) ([]string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	values := response.Header.Values("Content-Security-Policy")
+func sentPolicies(header http.Header) []string {
+	values := header.Values("Content-Security-Policy")
 	if len(values) == 0 {
-		values = response.Header.Values("Content-Security-Policy-Report-Only")
+		values = header.Values("Content-Security-Policy-Report-Only")
 	}
 	var policies []string
 	for _, value := range values {
@@ -157,5 +153,5 @@ func sentPolicies(ctx context.Context, pageURL string) ([]string, error) {
 			}
 		}
 	}
-	return policies, nil
+	return policies
 }
