@@ -191,3 +191,18 @@ func policyIn(doc *html.Node) []string {
 	walk(doc)
 	return found
 }
+
+// A comment or doctype that never closes runs to the end of the document, so a
+// tag placed after it would be part of it and the browser would see no policy.
+func TestInsertMetaGoesAheadOfAnUnclosedComment(t *testing.T) {
+	for _, document := range []string{"<!0", "<!-- never closed", "<!doctype html", "<!doctype html><!-- open"} {
+		got := string(InsertMeta([]byte(document), "default-src 'none'"))
+		comment := strings.LastIndex(got, "<!")
+		if tag := strings.Index(got, "<meta"); tag < 0 || tag > comment {
+			t.Errorf("InsertMeta(%q) = %q, with the tag inside the unclosed markup", document, got)
+		}
+		if again := string(InsertMeta([]byte(got), "default-src 'none'")); again != got {
+			t.Errorf("InsertMeta(%q) twice = %q, want %q", document, again, got)
+		}
+	}
+}
