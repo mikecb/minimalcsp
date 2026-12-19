@@ -93,7 +93,7 @@ jobs:
   # required check as passing.
   passed:
     name: CI passed
-    needs: [check, race, vulnerabilities]
+    needs: [check, race, fuzz, vulnerabilities]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
