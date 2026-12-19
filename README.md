@@ -55,6 +55,18 @@ Install `gencsp`, and give it a page:
 go install github.com/mikecb/minimalcsp/browser/cmd/gencsp@latest
 ```
 
+Or download a binary from a [release](https://github.com/mikecb/minimalcsp/releases),
+for Linux, macOS or Windows. Every archive carries signed build provenance.
+Before unpacking one, check that it was built in this repository, by the
+release workflow, from that tag:
+
+```bash
+gh attestation verify gencsp_0.3.0_linux_amd64.tar.gz \
+  --repo mikecb/minimalcsp \
+  --signer-workflow mikecb/minimalcsp/.github/workflows/release.yml \
+  --source-ref refs/tags/browser/v0.3.0
+```
+
 ```bash
 gencsp https://example.com
 ```
@@ -343,6 +355,8 @@ The two modules have separate versions, and `browser` depends on the library, so
 1. Tag the library on `master` with a version like `v0.2.0`.
 2. In a pull request, update `browser/go.mod` to require that version, with `go -C browser get github.com/mikecb/minimalcsp@v0.2.0`.
 3. Once that's merged, tag `master` with `browser/v0.2.0`.
+
+Each tag also publishes a GitHub release with binaries: `gencsp` for a `browser/v*` tag, and the library's HTML-only CLI as `gencsp-static` for a `v*` tag. The Release workflow publishes only if the tag is on `master`, `CI passed` succeeds on it, every binary builds, and the signed provenance of every archive verifies. A pull request that changes the workflow runs the builds as a dry run.
 
 A tag is permanent. The Go module proxy keeps every version it sees, even if the tag is later deleted, so a bad release can only be replaced by a newer one.
 
