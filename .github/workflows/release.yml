@@ -1,0 +1,148 @@
+name: Release
+
+# Push a tag to publish a release with binaries of gencsp. The two modules
+# have their own tags, as README.md's Releasing section says:
+#
+#   browser/v0.3.0   gencsp with the headless Chrome collector, the one the
+#                    README tells people to install
+#   v0.3.0           the library's gencsp, which reads only the HTML,
+#                    published as gencsp-static
+#
+# Nothing is published unless the tag points at a commit on master, the CI
+# checks pass on it, every binary builds, and the signed provenance of every
+# archive verifies.
+#
+# A pull request that changes this file, or a manual run, does everything
+# except the tag check and the publishing: a dry run of both builds.
+on:
+  push:
+    tags: ["v*", "browser/v*"]
+  pull_request:
+    paths: [.github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: Tag
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Tag must be on master
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/master
+
+  checks:
+    name: Checks
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build
+    needs: [tag, checks]
+    # Run when the gates passed, and in a dry run, where they are skipped.
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      # Pure Go with no cgo, so one runner builds every platform. -trimpath
+      # keeps this machine's paths out of the binaries. GOWORK=off builds the
+      # browser module against the library version its go.mod requires, which
+      # is what `go install ...@version` gives, not against this checkout.
+      - name: Build
+        env:
+          GOWORK: "off"
+          CGO_ENABLED: "0"
+        run: |
+          mkdir dist
+          # build MODULE-DIRECTORY ARCHIVE-NAME VERSION
+          build() {
+            for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+              os="${target%/*}" arch="${target#*/}"
+              out="$PWD/build-$2-$os-$arch"
+              bin=gencsp; [ "$os" = windows ] && bin=gencsp.exe
+              mkdir "$out"
+              GOOS="$os" GOARCH="$arch" go -C "$1" build -trimpath -ldflags "-s -w" -o "$out/$bin" ./cmd/gencsp
+              cp README.md LICENSE "$out/"
+              if [ "$os" = windows ]; then
+                (cd "$out" && zip -q "$OLDPWD/dist/$2_$3_${os}_${arch}.zip" ./*)
+              else
+                tar -czf "dist/$2_$3_${os}_${arch}.tar.gz" -C "$out" .
+              fi
+            done
+          }
+          case "$GITHUB_REF_TYPE/$GITHUB_REF_NAME" in
+            tag/browser/v*) build browser gencsp "${GITHUB_REF_NAME#browser/v}" ;;
+            tag/v*) build . gencsp-static "${GITHUB_REF_NAME#v}" ;;
+            *) build browser gencsp dry-run; build . gencsp-static dry-run ;;
+          esac
+          ls -l dist
+      - name: The binaries for this machine must run
+        run: |
+          for bin in build-*-linux-amd64/gencsp; do
+            # -h prints the usage and exits 2.
+            usage="$("$bin" -h 2>&1 || true)"
+            grep -q '^usage: gencsp' <<<"$usage"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # To sign the provenance as this workflow, and to store it.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum gencsp* | tee SHA256SUMS
+      # Signed provenance for every archive: built in this repository, by
+      # this workflow, from the tagged commit.
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: The provenance must verify with the command the README gives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for archive in dist/gencsp*; do
+            gh attestation verify "$archive" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" \
+              --deny-self-hosted-runners
+          done
+      # Created as a draft and published once the files are attached,
+      # because an immutable release cannot be added to.
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --draft dist/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false
