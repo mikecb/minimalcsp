@@ -195,7 +195,7 @@ func policyIn(doc *html.Node) []string {
 // A comment or doctype that never closes runs to the end of the document, so a
 // tag placed after it would be part of it and the browser would see no policy.
 func TestInsertMetaGoesAheadOfAnUnclosedComment(t *testing.T) {
-	for _, document := range []string{"<!0", "<!-- never closed", "<!doctype html", "<!doctype html><!-- open"} {
+	for _, document := range []string{"<!0", "<!--!>", "<!---!>", "<!-- never closed", "<!doctype html", "<!doctype html><!-- open"} {
 		got := string(InsertMeta([]byte(document), "default-src 'none'"))
 		comment := strings.LastIndex(got, "<!")
 		if tag := strings.Index(got, "<meta"); tag < 0 || tag > comment {

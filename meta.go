@@ -89,10 +89,11 @@ func comesBeforeThePolicy(kind html.TokenType, raw []byte, tag html.Token) bool 
 
 // isClosed reports whether a comment or doctype has its closing delimiter. One
 // that runs to the end of the document does not, and a tag written after it
-// would be read as part of it, so the policy's tag has to go ahead of it.
+// would be read as part of it, so the policy's tag has to go ahead of it. The
+// opening dashes count towards "-->", as in <!-->, but not towards "--!>".
 func isClosed(kind html.TokenType, raw []byte) bool {
-	if kind == html.CommentToken && bytes.HasPrefix(raw, []byte("<!--")) {
-		return bytes.HasSuffix(raw, []byte("-->")) || bytes.HasSuffix(raw, []byte("--!>"))
+	if text, ok := bytes.CutPrefix(raw, []byte("<!--")); ok && kind == html.CommentToken {
+		return bytes.HasSuffix(raw, []byte("-->")) || bytes.HasSuffix(text, []byte("--!>"))
 	}
 	return bytes.HasSuffix(raw, []byte(">"))
 }

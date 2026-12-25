@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -192,13 +193,17 @@ func (p *parser) script(n *html.Node) {
 	}
 }
 
+// integrityHash matches a hash source expression without its quotes.
+var integrityHash = regexp.MustCompile(`^sha(256|384|512)-[A-Za-z0-9+/_-]+={0,2}$`)
+
 // integrityHashes returns the hash expressions in an integrity attribute,
-// without the options that can follow each one.
+// without the options that can follow each one. A browser ignores a hash that
+// isn't base64, and one holding a quote or semicolon would break the policy.
 func integrityHashes(integrity string) []string {
 	var hashes []string
 	for _, hash := range strings.Fields(integrity) {
 		hash, _, _ = strings.Cut(hash, "?")
-		if strings.HasPrefix(hash, "sha256-") || strings.HasPrefix(hash, "sha384-") || strings.HasPrefix(hash, "sha512-") {
+		if integrityHash.MatchString(hash) {
 			hashes = append(hashes, hash)
 		}
 	}
