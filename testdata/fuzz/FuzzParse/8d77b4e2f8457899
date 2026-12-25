@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("<script src=a integrity=\"sha256-;\">")

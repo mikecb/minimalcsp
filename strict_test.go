@@ -132,6 +132,9 @@ func TestIntegrityAttributesAreRead(t *testing.T) {
 		{"  " + a + "\n" + b + " ", []string{a, b}},
 		{a + "?ct=application/javascript", []string{a}},
 		{"md5-abc", nil},
+		{"sha256-; " + a, []string{a}},
+		{"sha256-' sha256-a;img-src sha256-a'", nil},
+		{"sha256-", nil},
 		{"", nil},
 	}
 	for _, tt := range tests {
