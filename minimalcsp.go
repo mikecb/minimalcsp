@@ -74,7 +74,7 @@ type Page struct {
 	URL      *url.URL
 	Findings []Finding
 	Blockers []Blocker
-	Warnings []string
+	Warnings []Warning
 	Links    []*url.URL // Absolute http and https links, for crawling.
 
 	// Incomplete reports that the page may need resources the collector
@@ -167,7 +167,7 @@ type Directive struct {
 type Policy struct {
 	Directives []Directive
 	Blockers   []Blocker   // Inline code this policy blocks.
-	Warnings   []string    // Weaknesses in the policy or gaps in what was seen.
+	Warnings   []Warning   // Weaknesses in the policy or gaps in what was seen.
 	Integrity  []Integrity // Attributes the page needs. Apply adds them.
 }
 
@@ -289,8 +289,10 @@ func tokenAttr(tag html.Token, key string) (string, bool) {
 func Build(page *Page, opts Options) *Policy {
 	policy := &Policy{}
 	if page.Incomplete {
-		policy.Warnings = append(policy.Warnings,
-			"static analysis can't see what this page's scripts and stylesheets load, such as fonts and API requests")
+		policy.Warnings = append(policy.Warnings, Warning{
+			Code:    WarnStaticOnly,
+			Message: "static analysis can't see what this page's scripts and stylesheets load, such as fonts and API requests",
+		})
 	}
 	policy.Warnings = append(policy.Warnings, page.Warnings...)
 	for _, b := range page.Blockers {
@@ -365,7 +367,12 @@ func (p *Policy) trustScripts(page *Page, trust ScriptTrust) []string {
 		case f.URL == nil:
 			add(sourceFor(f, page.URL, Options{}))
 		case len(f.Hashes) == 0:
-			p.Warnings = append(p.Warnings, fmt.Sprintf("couldn't hash %s, so the policy will block it", f.URL))
+			p.Warnings = append(p.Warnings, Warning{
+				Code:      WarnScriptUnhashed,
+				Directive: "script-src",
+				Source:    f.URL.String(),
+				Message:   fmt.Sprintf("couldn't hash %s, so the policy will block it", f.URL),
+			})
 		default:
 			for _, hash := range f.Hashes {
 				add("'" + hash + "'")
@@ -388,8 +395,13 @@ func (p *Policy) trustScripts(page *Page, trust ScriptTrust) []string {
 		// scripts can bring in anything if their host is compromised.
 		slices.Sort(elsewhere)
 		for _, host := range elsewhere {
-			p.Warnings = append(p.Warnings, fmt.Sprintf(
-				"a nonce trusts the scripts from %s whatever they contain, and 'strict-dynamic' lets them load scripts from anywhere, so if that host is compromised, the policy won't stop its code", host))
+			p.Warnings = append(p.Warnings, Warning{
+				Code:      WarnNonceHost,
+				Directive: "script-src",
+				Source:    host,
+				Message: fmt.Sprintf(
+					"a nonce trusts the scripts from %s whatever they contain, and 'strict-dynamic' lets them load scripts from anywhere, so if that host is compromised, the policy won't stop its code", host),
+			})
 		}
 	}
 	return sources
@@ -441,9 +453,13 @@ func exactSource(u *url.URL) string {
 	return origin(u) + pathEscaper.Replace(u.EscapedPath())
 }
 
-func scriptWarning(source string) string {
+func scriptWarning(source string) Warning {
+	w := Warning{Code: WarnScriptByURL, Directive: "script-src", Source: source}
 	if strings.HasSuffix(source, ":") {
-		return fmt.Sprintf("script-src allows the %s scheme, which lets an attacker supply script content", source)
+		w.Code = WarnScriptScheme
+		w.Message = fmt.Sprintf("script-src allows the %s scheme, which lets an attacker supply script content", source)
+		return w
 	}
-	return fmt.Sprintf("script-src allows %s by URL, which is weaker than a hash or nonce", source)
+	w.Message = fmt.Sprintf("script-src allows %s by URL, which is weaker than a hash or nonce", source)
+	return w
 }

@@ -57,8 +57,22 @@ func TestBypassWarnings(t *testing.T) {
 				t.Fatalf("warnings\n got %q\nwant %q", got, tt.want)
 			}
 			for i := range got {
-				if !strings.Contains(got[i], tt.want[i]) {
+				if !strings.Contains(got[i].Message, tt.want[i]) {
 					t.Errorf("warning %q is missing %q", got[i], tt.want[i])
+				}
+				if got[i].Directive == "" || !strings.Contains(tt.header, got[i].Source) || got[i].Source == "" {
+					t.Errorf("warning %+v doesn't name the directive and the source it's about", got[i])
+				}
+				// Each code goes with one reason, whatever the host.
+				for code, reason := range map[string]string{
+					WarnAnyHost:         "from any host",
+					WarnBypassJSONP:     "JSONP endpoint",
+					WarnBypassAngularJS: "serves AngularJS",
+					WarnBypassOpenHost:  "lets anyone publish",
+				} {
+					if (got[i].Code == code) != strings.Contains(got[i].Message, reason) {
+						t.Errorf("warning %q has code %q", got[i], got[i].Code)
+					}
 				}
 			}
 		})
@@ -77,7 +91,7 @@ func TestBuildWarnsAboutBypasses(t *testing.T) {
 		}
 	}
 	warned := func(p *Policy) bool {
-		return slices.ContainsFunc(p.Warnings, func(w string) bool { return strings.Contains(w, "JSONP") })
+		return slices.ContainsFunc(p.Warnings, func(w Warning) bool { return w.Code == WarnBypassJSONP })
 	}
 
 	endpoint := page("https://www.google.com/complete/search?jsonp=a")
@@ -103,8 +117,8 @@ func TestBypassEntries(t *testing.T) {
 		if !hostSourceAllows("https://"+b.host, b.host, b.path) {
 			t.Errorf("%s doesn't match itself", b.host)
 		}
-		if strings.Count(b.why, "%s") != 1 {
-			t.Errorf("%s has a bad reason: %q", b.host, b.why)
+		if strings.Count(b.kind.why, "%s") != 1 || b.kind.code == "" {
+			t.Errorf("%s has a bad reason: %+v", b.host, b.kind)
 		}
 	}
 }

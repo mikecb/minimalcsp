@@ -146,8 +146,10 @@ func (p *parser) element(n *html.Node) {
 		p.addLink(n)
 	case "meta":
 		if equiv, _ := attr(n, "http-equiv"); strings.EqualFold(equiv, "content-security-policy") {
-			p.page.Warnings = append(p.page.Warnings,
-				"this page sets a policy in a <meta> tag, which can hide what it would otherwise load")
+			p.page.Warnings = append(p.page.Warnings, Warning{
+				Code:    WarnMetaPolicy,
+				Message: "this page sets a policy in a <meta> tag, which can hide what it would otherwise load",
+			})
 		}
 	}
 }
@@ -243,7 +245,10 @@ func (p *parser) resolve(value string) *url.URL {
 	}
 	u, err := p.base.Parse(value)
 	if err != nil {
-		p.page.Warnings = append(p.page.Warnings, fmt.Sprintf("skipped invalid URL %q", value))
+		p.page.Warnings = append(p.page.Warnings, Warning{
+			Code:    WarnInvalidURL,
+			Message: fmt.Sprintf("skipped invalid URL %q", value),
+		})
 		return nil
 	}
 	if u.Scheme == "about" {

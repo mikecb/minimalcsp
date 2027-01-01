@@ -357,7 +357,7 @@ func TestMetaPolicyIsReported(t *testing.T) {
 		"site.test/": html(`<meta http-equiv="Content-Security-Policy" content="img-src 'none'"><img src=/i.png>`),
 	})
 	page := collect(t, collector(), "http://site.test:"+port+"/")
-	if !slices.ContainsFunc(page.Warnings, func(w string) bool { return strings.Contains(w, "<meta>") }) {
+	if !slices.ContainsFunc(page.Warnings, func(w minimalcsp.Warning) bool { return w.Code == minimalcsp.WarnMetaPolicy }) {
 		t.Errorf("warnings = %v", page.Warnings)
 	}
 }
@@ -494,7 +494,9 @@ func TestBusyPageGetsAWarning(t *testing.T) {
 	c := collector()
 	c.MaxWait = 300 * time.Millisecond
 	page := collect(t, c, "http://site.test:"+port+"/")
-	if !slices.ContainsFunc(page.Warnings, func(w string) bool { return strings.Contains(w, "still making requests") }) {
+	if !slices.ContainsFunc(page.Warnings, func(w minimalcsp.Warning) bool {
+		return w.Code == browser.WarnPageBusy && w.Page != "" && strings.Contains(w.Message, "still making requests")
+	}) {
 		t.Errorf("warnings = %v", page.Warnings)
 	}
 }
@@ -511,7 +513,9 @@ func TestCheckWarnsAboutABusyPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(checked.Warnings, func(w string) bool { return strings.Contains(w, "still making requests") }) {
+	if !slices.ContainsFunc(checked.Warnings, func(w minimalcsp.Warning) bool {
+		return w.Code == browser.WarnPageBusy && w.Page != "" && strings.Contains(w.Message, "still making requests")
+	}) {
 		t.Errorf("warnings = %v", checked.Warnings)
 	}
 }
@@ -610,7 +614,9 @@ func TestCrawl(t *testing.T) {
 	if !slices.Equal(paths, want) {
 		t.Errorf("crawled %v, want %v", paths, want)
 	}
-	if !slices.ContainsFunc(pages[0].Warnings, func(w string) bool { return strings.Contains(w, "/broken") }) {
+	if !slices.ContainsFunc(pages[0].Warnings, func(w minimalcsp.Warning) bool {
+		return w.Code == browser.WarnPageSkipped && strings.HasSuffix(w.Page, "/broken") && strings.Contains(w.Message, "/broken")
+	}) {
 		t.Errorf("warnings = %v, want one for the broken link", pages[0].Warnings)
 	}
 
@@ -697,8 +703,9 @@ func TestBlockedRequestsAreReported(t *testing.T) {
 	c := collector()
 	c.Options = append(c.Options, chromedp.Flag("disable-features", "Translate"))
 	page := collect(t, c, "http://site.test:"+port+"/")
-	if !slices.ContainsFunc(page.Warnings, func(w string) bool {
-		return strings.Contains(w, "blocked") && strings.Contains(w, "/a.js")
+	if !slices.ContainsFunc(page.Warnings, func(w minimalcsp.Warning) bool {
+		return w.Code == browser.WarnChromeBlocked && strings.HasSuffix(w.Source, "/a.js") &&
+			strings.Contains(w.Message, "blocked") && strings.Contains(w.Message, "/a.js")
 	}) {
 		t.Errorf("warnings = %v", page.Warnings)
 	}
@@ -721,8 +728,9 @@ func TestCheckWarnsAboutBlockedRequests(t *testing.T) {
 	if len(checked.Violations) != 0 {
 		t.Errorf("violations = %v", checked.Violations)
 	}
-	if !slices.ContainsFunc(checked.Warnings, func(w string) bool {
-		return strings.HasPrefix(w, pageURL+": Chrome blocked") && strings.Contains(w, "/a.js")
+	if !slices.ContainsFunc(checked.Warnings, func(w minimalcsp.Warning) bool {
+		return w.Code == browser.WarnChromeBlocked && w.Page == pageURL && strings.HasSuffix(w.Source, "/a.js") &&
+			strings.HasPrefix(w.Message, pageURL+": Chrome blocked") && strings.Contains(w.Message, "/a.js")
 	}) {
 		t.Errorf("warnings = %v", checked.Warnings)
 	}
@@ -792,7 +800,9 @@ func TestUncapturedCodeIsReported(t *testing.T) {
 			document.head.appendChild(s);</script>`),
 	})
 	page := collect(t, collector(), "http://site.test:"+port+"/")
-	if !slices.ContainsFunc(page.Warnings, func(w string) bool { return strings.Contains(w, "couldn't capture") }) {
+	if !slices.ContainsFunc(page.Warnings, func(w minimalcsp.Warning) bool {
+		return w.Code == browser.WarnInlineUncaptured && strings.Contains(w.Message, "couldn't capture")
+	}) {
 		t.Errorf("warnings = %v", page.Warnings)
 	}
 }
@@ -840,7 +850,9 @@ func TestClosedShadowRootIsReported(t *testing.T) {
 			.appendChild(document.createElement("style")).textContent = "p { color: red; }";
 	</script>`)})
 	page := collect(t, collector(), "http://site.test:"+port+"/")
-	if !slices.ContainsFunc(page.Warnings, func(w string) bool { return strings.Contains(w, "couldn't capture") }) {
+	if !slices.ContainsFunc(page.Warnings, func(w minimalcsp.Warning) bool {
+		return w.Code == browser.WarnInlineUncaptured && strings.Contains(w.Message, "couldn't capture")
+	}) {
 		t.Errorf("warnings = %v", page.Warnings)
 	}
 }

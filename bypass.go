@@ -11,13 +11,19 @@ import (
 type bypass struct {
 	host string
 	path string
+	kind bypassKind
+}
+
+// bypassKind is what a host does that defeats a policy.
+type bypassKind struct {
+	code string // The Warning code.
 	why  string // What the host does, with %s for the URL.
 }
 
-const (
-	hasJSONP   = "has a JSONP endpoint at %s, so injected markup can choose a function to call"
-	hasAngular = "serves AngularJS at %s, which runs code from injected markup without eval"
-	isOpen     = "lets anyone publish files, such as %s, so an attacker can host a script there"
+var (
+	hasJSONP   = bypassKind{WarnBypassJSONP, "has a JSONP endpoint at %s, so injected markup can choose a function to call"}
+	hasAngular = bypassKind{WarnBypassAngularJS, "serves AngularJS at %s, which runs code from injected markup without eval"}
+	isOpen     = bypassKind{WarnBypassOpenHost, "lets anyone publish files, such as %s, so an attacker can host a script there"}
 )
 
 // bypasses is deliberately short. The JSONP and AngularJS entries were each
@@ -74,22 +80,32 @@ var bypasses = []bypass{
 // bypassWarnings returns a warning for each source that lets injected markup
 // run code through a known bypass. 'strict-dynamic' makes browsers ignore host
 // sources, so a policy with it has nothing to warn about.
-func bypassWarnings(directives []Directive) []string {
+func bypassWarnings(directives []Directive) []Warning {
 	name, sources := scriptElementSources(directives)
 	if slices.ContainsFunc(sources, func(s string) bool { return strings.EqualFold(s, "'strict-dynamic'") }) {
 		return nil
 	}
-	var warnings []string
+	var warnings []Warning
 	for _, source := range sources {
 		// A source that matches a host nobody listed matches every host.
 		if hostSourceAllows(source, "any-host.invalid", "/") {
-			warnings = append(warnings, fmt.Sprintf("%s allows %s, so injected markup can load a script from any host", name, source))
+			warnings = append(warnings, Warning{
+				Code:      WarnAnyHost,
+				Directive: name,
+				Source:    source,
+				Message:   fmt.Sprintf("%s allows %s, so injected markup can load a script from any host", name, source),
+			})
 			continue
 		}
 		for _, b := range bypasses {
 			if hostSourceAllows(source, b.host, b.path) {
-				why := fmt.Sprintf(b.why, "https://"+b.host+b.path)
-				warnings = append(warnings, fmt.Sprintf("%s allows %s, which %s", name, source, why))
+				why := fmt.Sprintf(b.kind.why, "https://"+b.host+b.path)
+				warnings = append(warnings, Warning{
+					Code:      b.kind.code,
+					Directive: name,
+					Source:    source,
+					Message:   fmt.Sprintf("%s allows %s, which %s", name, source, why),
+				})
 				break
 			}
 		}

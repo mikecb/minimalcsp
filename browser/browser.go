@@ -120,6 +120,28 @@ type Collector struct {
 	MaxWait time.Duration
 }
 
+// Codes for the warnings this package makes, beside minimalcsp's own. Each is a
+// gap in what Chrome showed of a page, and says which page.
+const (
+	// WarnChromeBlocked: Chrome itself refused the request for Source, so
+	// whatever depended on it never happened.
+	WarnChromeBlocked = "chrome-blocked"
+
+	// WarnPageBusy: the page was still making requests when time ran out.
+	WarnPageBusy = "page-busy"
+
+	// WarnPageSkipped: a page found while crawling couldn't be loaded.
+	WarnPageSkipped = "page-skipped"
+
+	// WarnIntegrityFailed: the script at Source failed its integrity check,
+	// or didn't load.
+	WarnIntegrityFailed = "integrity-failed"
+
+	// WarnInlineUncaptured: inline code ran that couldn't be captured to
+	// hash, so the policy blocks it.
+	WarnInlineUncaptured = "inline-uncaptured"
+)
+
 // Violation is something a page tried that a policy didn't allow.
 type Violation struct {
 	Directive  string // The directive that was violated, such as "img-src".
@@ -167,7 +189,7 @@ type Checked struct {
 	// Warnings are gaps in the check, such as a request that Chrome itself
 	// refused, whatever the policy. Whatever depended on it never happened, so
 	// no violations doesn't mean the policy allows everything the page needs.
-	Warnings []string
+	Warnings []minimalcsp.Warning
 }
 
 // Check is Verify, with warnings about anything it couldn't check. A page whose
@@ -215,12 +237,19 @@ func (c Collector) verify(ctx context.Context, policy string, rewrite rewriter, 
 			checked.Violations = append(checked.Violations, v)
 		}
 		for _, blocked := range loaded.blocked {
-			checked.Warnings = append(checked.Warnings,
-				fmt.Sprintf("%s: Chrome blocked %s, so anything that depends on it wasn't checked", loaded.url, blocked))
+			checked.Warnings = append(checked.Warnings, minimalcsp.Warning{
+				Code:    WarnChromeBlocked,
+				Source:  blocked.url,
+				Page:    loaded.url,
+				Message: fmt.Sprintf("%s: Chrome blocked %s, so anything that depends on it wasn't checked", loaded.url, blocked),
+			})
 		}
 		if loaded.busy {
-			checked.Warnings = append(checked.Warnings,
-				fmt.Sprintf("%s: this page was still making requests when the check stopped, so it may do more", loaded.url))
+			checked.Warnings = append(checked.Warnings, minimalcsp.Warning{
+				Code:    WarnPageBusy,
+				Page:    loaded.url,
+				Message: fmt.Sprintf("%s: this page was still making requests when the check stopped, so it may do more", loaded.url),
+			})
 		}
 	}
 	return checked, nil
@@ -253,7 +282,11 @@ func (c Collector) Crawl(ctx context.Context, startURL string, maxPages int) ([]
 		visited[key] = true
 		page, err := c.collect(browser, key)
 		if err != nil {
-			first.Warnings = append(first.Warnings, fmt.Sprintf("skipped %s: %v", key, err))
+			first.Warnings = append(first.Warnings, minimalcsp.Warning{
+				Code:    WarnPageSkipped,
+				Page:    key,
+				Message: fmt.Sprintf("skipped %s: %v", key, err),
+			})
 			continue
 		}
 		pages = append(pages, page)
@@ -373,12 +406,19 @@ func (c Collector) collect(browser context.Context, pageURL string) (*minimalcsp
 	addViolations(page, loaded)
 	markScripts(page, served, loaded.scripts)
 	for _, blocked := range loaded.blocked {
-		page.Warnings = append(page.Warnings,
-			fmt.Sprintf("Chrome blocked %s, so anything that depends on it wasn't seen", blocked))
+		page.Warnings = append(page.Warnings, minimalcsp.Warning{
+			Code:    WarnChromeBlocked,
+			Source:  blocked.url,
+			Page:    loaded.url,
+			Message: fmt.Sprintf("Chrome blocked %s, so anything that depends on it wasn't seen", blocked),
+		})
 	}
 	if loaded.busy {
-		page.Warnings = append(page.Warnings,
-			"this page was still making requests when collection stopped, so it may need more")
+		page.Warnings = append(page.Warnings, minimalcsp.Warning{
+			Code:    WarnPageBusy,
+			Page:    loaded.url,
+			Message: "this page was still making requests when collection stopped, so it may need more",
+		})
 	}
 	return page, nil
 }
@@ -432,8 +472,13 @@ func addViolations(page *minimalcsp.Page, loaded *loadResult) {
 	for _, v := range loaded.violations {
 		switch {
 		case v.Directive == "integrity":
-			page.Warnings = append(page.Warnings,
-				fmt.Sprintf("%s failed its integrity check or didn't load", v.BlockedURI))
+			page.Warnings = append(page.Warnings, minimalcsp.Warning{
+				Code:      WarnIntegrityFailed,
+				Directive: "script-src",
+				Source:    v.BlockedURI,
+				Page:      loaded.url,
+				Message:   fmt.Sprintf("%s failed its integrity check or didn't load", v.BlockedURI),
+			})
 		case v.Directive == "script-src-attr":
 			addBlocker(page, minimalcsp.ReasonEventHandler, v)
 		case v.Directive == "style-src-attr":
@@ -466,8 +511,12 @@ func addViolations(page *minimalcsp.Page, loaded *loadResult) {
 		if !slices.ContainsFunc(page.Findings, func(f minimalcsp.Finding) bool {
 			return f.URL == nil && f.Directive == baseDirective(v.Directive) && matchesSample(f.Code, v.Sample)
 		}) {
-			page.Warnings = append(page.Warnings,
-				fmt.Sprintf("couldn't capture inline code starting %q, so the policy will block it", v.Sample))
+			page.Warnings = append(page.Warnings, minimalcsp.Warning{
+				Code:      WarnInlineUncaptured,
+				Directive: baseDirective(v.Directive),
+				Page:      loaded.url,
+				Message:   fmt.Sprintf("couldn't capture inline code starting %q, so the policy will block it", v.Sample),
+			})
 		}
 	}
 }
@@ -519,12 +568,20 @@ func findingFor(v Violation) (minimalcsp.Finding, bool) {
 }
 
 // loadResult is what one page load produced.
+// refused is a request Chrome wouldn't make, and its reason.
+type refused struct {
+	url string
+	why string
+}
+
+func (r refused) String() string { return fmt.Sprintf("%s (%s)", r.url, r.why) }
+
 type loadResult struct {
 	url        string
 	html       string
 	violations []Violation
 	hidden     []hiddenNode
-	blocked    []string // Requests Chrome refused, whatever the policy.
+	blocked    []refused // Requests Chrome refused, whatever the policy.
 	busy       bool
 
 	source      []byte            // The page as it was served.
@@ -598,7 +655,7 @@ func (r *recorder) finished(id network.RequestID, blocked string) {
 	defer r.mu.Unlock()
 	r.lastSeen = time.Now()
 	if blocked != "" {
-		r.result.blocked = append(r.result.blocked, fmt.Sprintf("%s (%s)", r.pending[id], blocked))
+		r.result.blocked = append(r.result.blocked, refused{r.pending[id], blocked})
 	}
 	delete(r.pending, id)
 }
