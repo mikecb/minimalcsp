@@ -101,6 +101,7 @@ violation: https://example.com/: img-src blocked https://example.com/late.png
 | `-no-verify` | Don't load the page again under the policy |
 | `-no-sandbox` | Run Chrome without its sandbox, which some containers need |
 | `-timeout duration` | How long each page may take, such as `2m`. It defaults to `30s`, which large pages can pass |
+| `-json` | Print [one JSON document](#output-for-a-program) instead of the policy and the lines on stderr |
 
 The library's module has a smaller CLI, `github.com/mikecb/minimalcsp/cmd/gencsp`, which works without a browser by reading only the HTML. It installs under the same name, so install the one you want. It can't see fonts, requests made by scripts, or anything added at runtime, and it says so. It lists scripts by URL, because it never downloads them to hash them.
 
@@ -125,6 +126,7 @@ gencsp verify -policy-file policy.txt -pages 20 https://example.com
 | `-pages n` | Crawl up to `n` pages on the same origin from each URL |
 | `-no-sandbox` | Run Chrome without its sandbox, which some containers need |
 | `-timeout duration` | How long each page may take, such as `2m`. It defaults to `30s`, which large pages can pass |
+| `-json` | Print [one JSON document](#output-for-a-program) instead of the count and the lines on stderr |
 
 It exits with status 0 if nothing was blocked, 1 if something was or a page couldn't be checked, and 2 if the command itself is wrong.
 
@@ -135,6 +137,76 @@ It exits with status 0 if nothing was blocked, 1 if something was or a page coul
 - A page that was still making requests when the check stopped.
 
 The policy runs in report-only mode, so one blocked resource can't hide what depended on it, and it reports everything, including code a page tries and copes without. Any `report-uri` is left out, so checking a policy adds nothing to your reports. A `<meta>` policy isn't read from the page, so pass it with `-policy`, and remember that a tag in the page stays in force during the check.
+
+### Output for a program
+
+With `-json`, `gencsp` and `gencsp verify` print one JSON document on one line of stdout, and none of the lines for a person. The exit status is the same as without it.
+
+```bash
+gencsp verify -json -pages 20 https://example.com | jq .
+```
+
+```json
+{
+  "tool": "gencsp",
+  "version": "v0.3.0",
+  "library": "v0.3.0",
+  "format": 1,
+  "command": "verify",
+  "pages": [
+    {"url": "https://example.com", "policy": "enforced"}
+  ],
+  "policies": [
+    {
+      "value": "default-src 'none'; script-src https://*.googleapis.com",
+      "directives": [
+        {"name": "default-src", "sources": ["'none'"]},
+        {"name": "script-src", "sources": ["https://*.googleapis.com"]}
+      ],
+      "pages": ["https://example.com"],
+      "verified": true,
+      "changes": [],
+      "warnings": [
+        {
+          "code": "bypass-jsonp",
+          "directive": "script-src",
+          "source": "https://*.googleapis.com",
+          "host": "*.googleapis.com",
+          "message": "script-src allows https://*.googleapis.com, which has a JSONP endpoint at ..."
+        }
+      ],
+      "blockers": [],
+      "violations": [
+        {
+          "code": "violation",
+          "directive": "img-src",
+          "source": "https://images.example.net/logo.png",
+          "host": "images.example.net",
+          "page": "https://example.com/",
+          "message": "img-src blocked https://images.example.net/logo.png"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `version` is the version of the command, and `library` the version of minimalcsp in it, which is where the list of hosts behind the bypass warnings lives. `format` goes up when a field is removed or changes its meaning, and stays when one is added, so ignore fields you don't know.
+- `pages` has each page and where its policy came from: `generated` by `gencsp`; or, for `gencsp verify`, `given` on the command line, `enforced` or `report-only` in the page's headers, or `absent`. A page with no policy isn't checked, and is in no policy's `pages`.
+- `policies` has one entry from `gencsp`, and one for each different policy from `gencsp verify`. `value` is the policy as it goes in a header, with `{nonce}` in place of a nonce. From `gencsp` there's also the `scripts` it was generated with and, with `-meta`, the tag in `meta`. `verified` says whether the pages were loaded under the policy, which `-no-verify` skips.
+- `changes` are what the page needs before the policy works, `warnings` are weaknesses in the policy and gaps in what was seen, `blockers` are code the policy blocks and doesn't allow, and `violations` are what the policy blocked when the pages were loaded under it.
+
+Each entry has a `code`, which says what kind it is and doesn't change, and a `message`, the line you'd otherwise have read, whose wording can change. Where they apply, it has the `directive`; the `source` it's about, which is a source expression from the policy or a URL, and the `host` in it; and the `page` as Chrome loaded it, which differs from the URL you gave after a redirect. A blocker has the `element`, `attribute` and `value` of the code, a violation the `element` and a `sample` of it, and an `add-integrity` change the `integrity` value and whether the element needs `crossorigin`.
+
+| Kind | Codes |
+|---|---|
+| Change | `add-integrity`, `add-nonce`, `place-meta`, `report-only-first` |
+| Warning, about the policy | `script-by-url`, `script-scheme`, `script-unhashed`, `script-any-host`, `nonce-host`, `bypass-jsonp`, `bypass-angularjs`, `bypass-open-host`, `meta-limits` |
+| Warning, about what was seen | `chrome-blocked`, `page-busy`, `page-skipped`, `integrity-failed`, `inline-uncaptured`, `meta-policy`, `invalid-url` |
+| Blocker | `inline-event-handler`, `style-attribute`, `javascript-url`, `eval` |
+| Violation | `violation` |
+
+A run that fails, with a page that can't be loaded or a command that's wrong, prints no document, and says why on stderr. The one exception is `gencsp verify` finding no policy at all: it exits with status 1 as before, and still prints a document, whose pages are all `absent`.
 
 ### Choosing how to trust scripts
 
@@ -298,6 +370,8 @@ updated := policy.Apply(document, pageURL)
 ```
 
 `Apply` changes nothing else in the page, so it's safe to run in a build step. `collector.Verify` checks a policy string against a page as it stands, and `collector.Check` does the same and also returns warnings about anything it couldn't check.
+
+Each of a policy's `Warnings` is a `minimalcsp.Warning`. It prints as its `Message`, and its `Code` is one of the `Warn` constants, which don't change, so a program can tell warnings apart without reading the words. Where they apply it also has the `Directive`, the `Source` and the `Page` it's about.
 
 For a host that can't set headers, use `policy.ApplyMeta` to add the tag too, and `collector.VerifyMeta` to check the page with it in force. `minimalcsp.InsertMeta` does the same for a policy you wrote yourself.
 

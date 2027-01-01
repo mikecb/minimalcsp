@@ -384,14 +384,15 @@ func TestTallyNeverTrustsCode(t *testing.T) {
 		name string
 		r    Report
 		want string
+		code string
 	}{
-		{"script", Report{Directive: "script-src-elem", Blocked: "https://a.test/x.js"}, "a script's hash"},
-		{"script fallback", Report{Directive: "script-src", Blocked: "https://a.test/x.js"}, "a script's hash"},
-		{"worker", Report{Directive: "worker-src", Blocked: "https://a.test/w.js"}, "under worker-src, which can run code"},
-		{"object", Report{Directive: "object-src", Blocked: "https://a.test/o"}, "object-src"},
-		{"base", Report{Directive: "base-uri", Blocked: "https://a.test/"}, "base-uri"},
-		{"inline script", Report{Directive: "script-src-elem", Blocked: "inline", Sample: "evil()"}, "evil()"},
-		{"inline style", Report{Directive: "style-src-elem", Blocked: "inline", Sample: "a{}"}, "a{}"},
+		{"script", Report{Directive: "script-src-elem", Blocked: "https://a.test/x.js"}, "a script's hash", WarnReportedScript},
+		{"script fallback", Report{Directive: "script-src", Blocked: "https://a.test/x.js"}, "a script's hash", WarnReportedScript},
+		{"worker", Report{Directive: "worker-src", Blocked: "https://a.test/w.js"}, "under worker-src, which can run code", WarnReportedCode},
+		{"object", Report{Directive: "object-src", Blocked: "https://a.test/o"}, "object-src", WarnReportedCode},
+		{"base", Report{Directive: "base-uri", Blocked: "https://a.test/"}, "base-uri", WarnReportedCode},
+		{"inline script", Report{Directive: "script-src-elem", Blocked: "inline", Sample: "evil()"}, "evil()", WarnReportedInline},
+		{"inline style", Report{Directive: "style-src-elem", Blocked: "inline", Sample: "a{}"}, "a{}", WarnReportedInline},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -401,8 +402,11 @@ func TestTallyNeverTrustsCode(t *testing.T) {
 			if len(page.Findings) != 0 {
 				t.Errorf("findings = %v", page.Findings)
 			}
-			if len(page.Warnings) != 1 || !strings.Contains(page.Warnings[0], tt.want) || !strings.Contains(page.Warnings[0], "3 clients") {
-				t.Errorf("warnings = %q, want %q", page.Warnings, tt.want)
+			if len(page.Warnings) != 1 || !strings.Contains(page.Warnings[0].Message, tt.want) || !strings.Contains(page.Warnings[0].Message, "3 clients") {
+				t.Fatalf("warnings = %q, want %q", page.Warnings, tt.want)
+			}
+			if w := page.Warnings[0]; w.Code != tt.code || w.Directive == "" {
+				t.Errorf("warning = %+v, want code %q and a directive", w, tt.code)
 			}
 			for _, opts := range []Options{{}, {Scripts: ByNonce}, {Scripts: ByURL}} {
 				policy := Build(page, opts).String()
@@ -561,7 +565,7 @@ func TestTallyMemoryIsLimited(t *testing.T) {
 	if len(page.Findings) != 1 {
 		t.Errorf("findings = %v", page.Findings)
 	}
-	if len(page.Warnings) != 1 || !strings.HasPrefix(page.Warnings[0], "6 reports weren't counted") {
+	if len(page.Warnings) != 1 || page.Warnings[0].Code != WarnReportsDropped || !strings.HasPrefix(page.Warnings[0].Message, "6 reports weren't counted") {
 		t.Errorf("warnings = %q", page.Warnings)
 	}
 	addFrom(tally, 3, Report{Directive: "img-src", Blocked: "https://real.test/y"})

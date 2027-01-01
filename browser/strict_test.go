@@ -150,7 +150,9 @@ func TestBrokenIntegrityIsReported(t *testing.T) {
 		"site.test/a.js": content("text/javascript", `window.ran = 1`),
 	})
 	page := collect(t, collector(), "http://site.test:"+port+"/")
-	if !slices.ContainsFunc(page.Warnings, func(w string) bool { return strings.Contains(w, "failed its integrity check") }) {
+	if !slices.ContainsFunc(page.Warnings, func(w minimalcsp.Warning) bool {
+		return w.Code == browser.WarnIntegrityFailed && strings.Contains(w.Message, "failed its integrity check")
+	}) {
 		t.Errorf("warnings = %v", page.Warnings)
 	}
 }

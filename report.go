@@ -413,20 +413,37 @@ func (t *Tally) page() *Page {
 		case e.url == nil && strings.HasPrefix(e.sample, "javascript:"):
 			page.Blockers = append(page.Blockers, Blocker{Reason: ReasonJavaScriptURL, Value: e.sample})
 		case e.url == nil:
-			page.Warnings = append(page.Warnings, fmt.Sprintf(
-				"%d clients reported inline code starting %q, but a report's sample can't be hashed, so collect the page again", clients, e.sample))
+			page.Warnings = append(page.Warnings, Warning{
+				Code:      WarnReportedInline,
+				Directive: key.directive,
+				Message: fmt.Sprintf(
+					"%d clients reported inline code starting %q, but a report's sample can't be hashed, so collect the page again", clients, e.sample),
+			})
 		case key.directive == "script-src":
-			page.Warnings = append(page.Warnings, fmt.Sprintf(
-				"%d clients reported %s, but a report can't give a script's hash, so collect the page again", clients, e.blocked))
+			page.Warnings = append(page.Warnings, Warning{
+				Code:      WarnReportedScript,
+				Directive: key.directive,
+				Source:    e.blocked,
+				Message: fmt.Sprintf(
+					"%d clients reported %s, but a report can't give a script's hash, so collect the page again", clients, e.blocked),
+			})
 		case slices.Contains(codeDirectives, key.directive):
-			page.Warnings = append(page.Warnings, fmt.Sprintf(
-				"%d clients reported %s under %s, which can run code, so add it by hand if it's real", clients, e.blocked, key.directive))
+			page.Warnings = append(page.Warnings, Warning{
+				Code:      WarnReportedCode,
+				Directive: key.directive,
+				Source:    e.blocked,
+				Message: fmt.Sprintf(
+					"%d clients reported %s under %s, which can run code, so add it by hand if it's real", clients, e.blocked, key.directive),
+			})
 		default:
 			page.Findings = append(page.Findings, Finding{Directive: key.directive, URL: e.url})
 		}
 	})
 	if t.dropped > 0 {
-		page.Warnings = append(page.Warnings, fmt.Sprintf("%d reports weren't counted, because too many different things were reported", t.dropped))
+		page.Warnings = append(page.Warnings, Warning{
+			Code:    WarnReportsDropped,
+			Message: fmt.Sprintf("%d reports weren't counted, because too many different things were reported", t.dropped),
+		})
 	}
 	return page
 }
@@ -450,7 +467,7 @@ func (a Addition) String() string {
 type Suggestions struct {
 	Additions []Addition // Sources to review and add.
 	Blockers  []Blocker  // Inline code that has to change.
-	Warnings  []string   // Everything that needs a person, such as blocked scripts.
+	Warnings  []Warning  // Everything that needs a person, such as blocked scripts.
 }
 
 // Suggest compares what repeated in the reports with policy, and returns what

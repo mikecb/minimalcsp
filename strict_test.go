@@ -104,14 +104,14 @@ func TestBuildByHashNeverListsURLs(t *testing.T) {
 	}
 	var unhashed int
 	for _, warning := range policy.Warnings {
-		if strings.HasPrefix(warning, "couldn't hash") {
+		if warning.Code == minimalcsp.WarnScriptUnhashed && strings.HasPrefix(warning.Message, "couldn't hash") {
 			unhashed++
 		}
 	}
 	if unhashed != 2 {
 		t.Errorf("warnings = %v, want one for each unhashed script", policy.Warnings)
 	}
-	if strings.Contains(strings.Join(policy.Warnings, "\n"), "by URL") {
+	if slices.ContainsFunc(policy.Warnings, func(w minimalcsp.Warning) bool { return w.Code == minimalcsp.WarnScriptByURL }) {
 		t.Errorf("warnings = %v", policy.Warnings)
 	}
 }
@@ -215,8 +215,8 @@ func TestBuildWarnsWhenStrictDynamicTrustsAnotherHost(t *testing.T) {
 			policy := minimalcsp.Build(page, minimalcsp.Options{Scripts: tt.trust})
 			var got []string
 			for _, w := range policy.Warnings {
-				if strings.Contains(w, "'strict-dynamic'") {
-					got = append(got, w)
+				if w.Code == minimalcsp.WarnNonceHost && strings.Contains(w.Message, "'strict-dynamic'") {
+					got = append(got, w.Message)
 				}
 			}
 			if len(got) != tt.want {

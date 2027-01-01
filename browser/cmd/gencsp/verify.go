@@ -26,6 +26,7 @@ func verify(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	maxPages := flags.Int("pages", 1, "crawl up to this many pages on the same origin from each URL")
 	noSandbox := flags.Bool("no-sandbox", false, "run Chrome without its sandbox, which some containers need")
 	timeout := flags.Duration("timeout", defaultTimeout, "how long each page may take to load")
+	asJSON := flags.Bool("json", false, "print each policy and everything found about it as one JSON document")
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "usage: gencsp verify [flags] <url>...")
 		flags.PrintDefaults()
@@ -78,17 +79,26 @@ func verify(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// With -json, the lines for a person go nowhere, and one document is
+	// printed when the run is over.
+	doc := newDocument("verify")
+	people := stderr
+	if *asJSON {
+		people = io.Discard
+	}
+
 	// Pages that share a policy are checked together, with one browser.
 	var policies []string
 	pagesUnder := map[string][]string{}
 	for i, pageURL := range urls {
-		list := []string{strings.TrimSpace(policy)}
+		list, how := []string{strings.TrimSpace(policy)}, policyGiven
 		if headers != nil {
-			list = sentPolicies(headers[i])
-			if len(list) == 0 {
-				fmt.Fprintf(stderr, "warning: %s sends no policy in a header, so it wasn't checked. For a <meta> policy, use -policy\n", pageURL)
+			list, how = sentPolicies(headers[i])
+			if how == policyAbsent {
+				fmt.Fprintf(people, "warning: %s sends no policy in a header, so it wasn't checked. For a <meta> policy, use -policy\n", pageURL)
 			}
 		}
+		doc.Pages = append(doc.Pages, pageDoc{pageURL, how})
 		for _, p := range list {
 			if pagesUnder[p] == nil {
 				policies = append(policies, p)
@@ -97,29 +107,46 @@ func verify(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if len(policies) == 0 {
+		// That no page sends a policy is a finding, so a program still gets
+		// its document, which says each page's policy is absent.
 		fmt.Fprintln(stderr, "gencsp: there was no policy to check")
+		if *asJSON {
+			emit(stdout, doc)
+		}
 		return 1
 	}
 
-	found := 0
+	violations := 0
 	for _, p := range policies {
-		for _, warning := range minimalcsp.ParsePolicy(p).Warnings {
-			fmt.Fprintln(stderr, "warning:", warning)
+		parsed := minimalcsp.ParsePolicy(p)
+		found := newPolicy(parsed, pagesUnder[p])
+		found.Value = p // As it was sent, which is what was checked.
+		for _, warning := range parsed.Warnings {
+			found.Warnings = append(found.Warnings, warningEntry(warning))
+			fmt.Fprintln(people, "warning:", warning)
 		}
 		checked, err := collector.Check(ctx, p, pagesUnder[p]...)
 		if err != nil {
 			return fail(stderr, "gencsp: verifying:", err)
 		}
+		found.Verified = true
 		for _, warning := range checked.Warnings {
-			fmt.Fprintln(stderr, "warning:", warning)
+			found.Warnings = append(found.Warnings, warningEntry(warning))
+			fmt.Fprintln(people, "warning:", warning)
 		}
 		for _, v := range checked.Violations {
-			fmt.Fprintf(stderr, "violation: %s: %s\n", v.Page, v)
+			found.Violations = append(found.Violations, violationEntry(v))
+			fmt.Fprintf(people, "violation: %s: %s\n", v.Page, v)
 		}
-		found += len(checked.Violations)
+		violations += len(checked.Violations)
+		doc.Policies = append(doc.Policies, found)
 	}
-	fmt.Fprintf(stdout, "checked %d %s: %d %s\n", len(urls), plural(len(urls), "page", "pages"), found, plural(found, "violation", "violations"))
-	if found > 0 {
+	if *asJSON {
+		emit(stdout, doc)
+	} else {
+		fmt.Fprintf(stdout, "checked %d %s: %d %s\n", len(urls), plural(len(urls), "page", "pages"), violations, plural(violations, "violation", "violations"))
+	}
+	if violations > 0 {
 		return 1
 	}
 	return 0
@@ -136,16 +163,16 @@ func plural(n int, one, many string) string {
 var nonceSource = regexp.MustCompile(`'nonce-[^']*'`)
 
 // sentPolicies returns the policies a page sends in its headers, or its
-// report-only ones if it enforces none. A header can hold several, separated by
-// commas, and a browser applies each of them separately. Nonces become
+// report-only ones if it enforces none, and says which of the two they are, or
+// that there are none. A header can hold several, separated by commas, and a
+// browser applies each of them separately. Nonces become
 // minimalcsp.NoncePlaceholder, so that each is checked with the nonce of the
 // response it's loaded with.
-func sentPolicies(header http.Header) []string {
-	values := header.Values("Content-Security-Policy")
+func sentPolicies(header http.Header) (policies []string, how string) {
+	values, how := header.Values("Content-Security-Policy"), policyEnforced
 	if len(values) == 0 {
-		values = header.Values("Content-Security-Policy-Report-Only")
+		values, how = header.Values("Content-Security-Policy-Report-Only"), policyReportOnly
 	}
-	var policies []string
 	for _, value := range values {
 		for policy := range strings.SplitSeq(value, ",") {
 			if policy = strings.TrimSpace(policy); policy != "" {
@@ -153,5 +180,8 @@ func sentPolicies(header http.Header) []string {
 			}
 		}
 	}
-	return policies
+	if len(policies) == 0 {
+		how = policyAbsent
+	}
+	return policies, how
 }

@@ -379,17 +379,18 @@ func TestWarnings(t *testing.T) {
 		name  string
 		input string
 		want  []string // A substring of each expected warning, in order.
+		codes []string // The code of each.
 	}{
-		{"none", `<img src="a.png"><script>a()</script><style>b{}</style>`, nil},
-		{"stylesheet", `<link rel="stylesheet" href="a.css">`, []string{gap}},
+		{"none", `<img src="a.png"><script>a()</script><style>b{}</style>`, nil, nil},
+		{"stylesheet", `<link rel="stylesheet" href="a.css">`, []string{gap}, []string{minimalcsp.WarnStaticOnly}},
 		{"script", `<script src="https://cdn.test/a.js"></script>`,
-			[]string{gap, "https://cdn.test/a.js by URL"}},
+			[]string{gap, "https://cdn.test/a.js by URL"}, []string{minimalcsp.WarnStaticOnly, minimalcsp.WarnScriptByURL}},
 		{"data script", `<script src="data:text/javascript,a()"></script>`,
-			[]string{gap, "the data: scheme"}},
-		{"data image", `<img src="data:,">`, nil},
+			[]string{gap, "the data: scheme"}, []string{minimalcsp.WarnStaticOnly, minimalcsp.WarnScriptScheme}},
+		{"data image", `<img src="data:,">`, nil, nil},
 		{"repeated script", `<script src="/a.js"></script><script src="/a.js"></script>`,
-			[]string{gap, "https://x.test/a.js by URL"}},
-		{"invalid URL", `<img src="http://[bad">`, []string{`skipped invalid URL "http://[bad"`}},
+			[]string{gap, "https://x.test/a.js by URL"}, []string{minimalcsp.WarnStaticOnly, minimalcsp.WarnScriptByURL}},
+		{"invalid URL", `<img src="http://[bad">`, []string{`skipped invalid URL "http://[bad"`}, []string{minimalcsp.WarnInvalidURL}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -398,8 +399,11 @@ func TestWarnings(t *testing.T) {
 				t.Fatalf("warnings\n got %q\nwant %q", got, tt.want)
 			}
 			for i := range got {
-				if !strings.Contains(got[i], tt.want[i]) {
+				if !strings.Contains(got[i].Message, tt.want[i]) {
 					t.Errorf("warning %q is missing %q", got[i], tt.want[i])
+				}
+				if got[i].Code != tt.codes[i] || got[i].String() != got[i].Message {
+					t.Errorf("warning %q has code %q, want %q", got[i], got[i].Code, tt.codes[i])
 				}
 			}
 		})
@@ -596,8 +600,8 @@ func TestIncomplete(t *testing.T) {
 			if page.Incomplete != tt.want {
 				t.Errorf("Incomplete = %v, want %v", page.Incomplete, tt.want)
 			}
-			warned := slices.ContainsFunc(minimalcsp.Build(page, minimalcsp.Options{Scripts: minimalcsp.ByURL}).Warnings, func(w string) bool {
-				return strings.Contains(w, warning)
+			warned := slices.ContainsFunc(minimalcsp.Build(page, minimalcsp.Options{Scripts: minimalcsp.ByURL}).Warnings, func(w minimalcsp.Warning) bool {
+				return strings.Contains(w.Message, warning)
 			})
 			if warned != tt.want {
 				t.Errorf("warned = %v, want %v", warned, tt.want)
@@ -617,14 +621,18 @@ func TestMetaPolicyWarning(t *testing.T) {
 		if got := len(page.Warnings) == 1; got != want {
 			t.Errorf("%s: warnings = %q", input, page.Warnings)
 		}
+		if want && page.Warnings[0].Code != minimalcsp.WarnMetaPolicy {
+			t.Errorf("%s: warning = %+v", input, page.Warnings[0])
+		}
 	}
 }
 
 func TestMerge(t *testing.T) {
 	one := parseAt(t, "https://x.test/one", `<img src="/a.png"><p onclick="a()"><a href="/two">two</a>`)
 	two := parseAt(t, "https://x.test/two", `<img src="https://cdn.test/b.png"><p onclick="b()"><a href="/one">one</a>`)
-	one.Warnings = []string{"shared", "first"}
-	two.Warnings = []string{"shared", "second"}
+	shared, first, second := minimalcsp.Warning{Message: "shared"}, minimalcsp.Warning{Message: "first"}, minimalcsp.Warning{Message: "second"}
+	one.Warnings = []minimalcsp.Warning{shared, first}
+	two.Warnings = []minimalcsp.Warning{shared, second}
 
 	merged := minimalcsp.Merge(one, two)
 	if merged.URL != one.URL {
@@ -633,7 +641,7 @@ func TestMerge(t *testing.T) {
 	if got, want := len(merged.Links), 2; got != want {
 		t.Errorf("got %d links, want %d", got, want)
 	}
-	if got, want := merged.Warnings, []string{"shared", "first", "second"}; !slices.Equal(got, want) {
+	if got, want := merged.Warnings, []minimalcsp.Warning{shared, first, second}; !slices.Equal(got, want) {
 		t.Errorf("warnings = %v, want %v", got, want)
 	}
 	if merged.Incomplete {
